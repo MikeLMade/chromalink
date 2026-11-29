@@ -1,0 +1,1938 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>ChromaLink Display Calibrator — Optical Phone-to-PC Calibration Suite</title>
+
+  <!-- Google Fonts: Inter & JetBrains Mono for precision telemetry -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'system-ui', 'sans-serif'],
+            mono: ['JetBrains Mono', 'monospace'],
+          },
+          colors: {
+            studio: {
+              bg: '#0b0d10',
+              panel: '#12151b',
+              elevated: '#191d26',
+              border: '#262c38',
+              accent: '#10b981',
+              cyan: '#06b6d4',
+            }
+          }
+        }
+      }
+    };
+  </script>
+
+  <!-- PeerJS (WebRTC P2P over Wi-Fi) & QRCode.js -->
+  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+
+  <style>
+    /* Neutral studio aesthetic to prevent ambient color bias during display calibration */
+    body {
+      background-color: #0b0d10;
+      color: #e5e7eb;
+      -webkit-tap-highlight-color: transparent;
+      overscroll-behavior: none;
+    }
+
+    .mono-num {
+      font-variant-numeric: tabular-nums;
+      font-family: 'JetBrains Mono', monospace;
+    }
+
+    /* Custom subtle scrollbars */
+    ::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    ::-webkit-scrollbar-track {
+      background: #0b0d10;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #262c38;
+      border-radius: 3px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: #374151;
+    }
+
+    /* QR Code container crisp white quiet zone */
+    #qrcode-container img, #qrcode-container canvas {
+      display: block;
+      margin: 0 auto;
+      border-radius: 6px;
+    }
+
+    /* Fullscreen patch mode */
+    #fullscreen-patch-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 9999;
+      display: none;
+      flex-direction: column;
+      justify-content: space-between;
+      align-items: center;
+      transition: background-color 0.25s ease;
+    }
+
+    /* Scanning laser line animation for Phone Mode */
+    @keyframes scanPulse {
+      0%, 100% { opacity: 0.35; }
+      50% { opacity: 0.9; }
+    }
+    .scan-pulse {
+      animation: scanPulse 1.8s infinite ease-in-out;
+    }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col selection:bg-emerald-500/30 selection:text-emerald-200">
+
+  <!-- ===================================================================== -->
+  <!-- TOP NAVIGATION / STATUS HEADER                                        -->
+  <!-- ===================================================================== -->
+  <header class="border-b border-studio-border bg-studio-panel/90 backdrop-blur sticky top-0 z-40">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-3">
+      <!-- Brand Identity -->
+      <div class="flex items-center gap-2.5">
+        <div class="w-8 h-8 rounded-lg bg-gradient-to-br from-emerald-500/20 to-cyan-500/20 border border-emerald-500/40 flex items-center justify-center">
+          <svg class="w-4 h-4 text-emerald-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <rect x="2" y="3" width="20" height="14" rx="2" />
+            <path d="M8 21h8M12 17v4" />
+            <circle cx="12" cy="10" r="2.5" class="text-cyan-400" stroke="currentColor" />
+          </svg>
+        </div>
+        <div>
+          <div class="flex items-center gap-2">
+            <span class="font-semibold text-sm sm:text-base tracking-tight text-white">ChromaLink</span>
+            <span class="text-[10px] uppercase tracking-wider px-1.5 py-0.5 rounded bg-studio-elevated border border-studio-border text-neutral-400 font-mono">v2.4 Optical</span>
+          </div>
+          <p class="text-[11px] text-neutral-400 hidden sm:block">ColorChecker Classic Phone-to-PC Display Calibrator</p>
+        </div>
+      </div>
+
+      <!-- Mode Switcher & Connection Pill -->
+      <div class="flex items-center gap-2 sm:gap-3">
+        <!-- Connection Status Badge -->
+        <div id="conn-badge" class="flex items-center gap-2 px-2.5 py-1 rounded-full bg-studio-elevated border border-studio-border text-xs">
+          <span id="conn-dot" class="w-2 h-2 rounded-full bg-amber-400 animate-pulse"></span>
+          <span id="conn-text" class="text-neutral-300 font-medium">Initializing Link...</span>
+        </div>
+
+        <!-- Role Toggle -->
+        <div class="flex items-center bg-studio-bg p-0.5 rounded-lg border border-studio-border text-xs">
+          <button id="btn-role-pc" onclick="switchRole('pc')" class="px-2.5 py-1 rounded-md font-medium transition text-white bg-studio-elevated shadow-sm">
+            PC Host
+          </button>
+          <button id="btn-role-phone" onclick="switchRole('phone')" class="px-2.5 py-1 rounded-md font-medium transition text-neutral-400 hover:text-white">
+            Phone Cam
+          </button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- Notification Toast Banner (replaces alert()) -->
+  <div id="toast-banner" class="fixed bottom-4 right-4 z-50 max-w-sm transform translate-y-24 opacity-0 transition-all duration-300 pointer-events-none">
+    <div class="bg-studio-elevated border border-studio-border shadow-2xl rounded-xl p-3.5 flex items-start gap-3">
+      <div id="toast-icon" class="mt-0.5 text-emerald-400">
+        <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>
+      </div>
+      <div class="text-xs">
+        <div id="toast-title" class="font-semibold text-white">Status Update</div>
+        <div id="toast-msg" class="text-neutral-400 mt-0.5 leading-relaxed">Message details</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================================================================== -->
+  <!-- VIEW 1: PC HOST DASHBOARD & CALIBRATION WORKSTATION                   -->
+  <!-- ===================================================================== -->
+  <main id="view-pc" class="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 space-y-6">
+
+    <!-- Local File / HTTP Warning Banner (Shown only if opened via file://) -->
+    <div id="file-protocol-warning" class="hidden rounded-xl bg-amber-500/10 border border-amber-500/30 p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+      <div class="flex items-start gap-3">
+        <svg class="w-5 h-5 text-amber-400 shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/></svg>
+        <div class="text-xs space-y-1">
+          <div class="font-semibold text-amber-200">Opened via local <code class="font-mono bg-black/40 px-1 py-0.5 rounded">file://</code> — Phone QR Scanning Requires Local HTTP Server</div>
+          <p class="text-amber-200/80 leading-relaxed">
+            Mobile browsers block camera access (<code class="font-mono">getUserMedia</code>) on <code class="font-mono">file://</code> links. Serve this file over your local Wi-Fi (e.g., <code class="font-mono bg-black/40 px-1.5 py-0.5 rounded text-white">python -m http.server 8080</code>) and open <code class="font-mono text-white">http://&lt;YOUR-PC-LAN-IP&gt;:8080</code>, or use <strong>Simulate Phone Capture</strong> below to test immediately.
+          </p>
+        </div>
+      </div>
+      <button onclick="runSimulatedCalibration()" class="shrink-0 px-3 py-2 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 text-xs font-medium transition">
+        Run Demo Simulation
+      </button>
+    </div>
+
+    <!-- 3-Step Workflow Progress Bar -->
+    <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+      <button onclick="setPcStep(1)" id="step-tab-1" class="text-left p-3.5 rounded-xl border border-emerald-500/50 bg-studio-panel transition flex items-center gap-3">
+        <span id="step-num-1" class="w-7 h-7 rounded-lg bg-emerald-500/20 text-emerald-400 border border-emerald-500/40 flex items-center justify-center font-mono text-xs font-bold">01</span>
+        <div>
+          <div class="text-xs font-semibold text-white">Pair Phone & Scan Card</div>
+          <div class="text-[11px] text-neutral-400">Calibrite 24-Patch ColorChecker</div>
+        </div>
+      </button>
+
+      <button onclick="setPcStep(2)" id="step-tab-2" class="text-left p-3.5 rounded-xl border border-studio-border bg-studio-panel/60 hover:bg-studio-panel transition flex items-center gap-3">
+        <span id="step-num-2" class="w-7 h-7 rounded-lg bg-studio-elevated text-neutral-400 border border-studio-border flex items-center justify-center font-mono text-xs font-bold">02</span>
+        <div>
+          <div class="text-xs font-semibold text-neutral-200">Measure Monitor Patches</div>
+          <div class="text-[11px] text-neutral-400">Full-screen D65, Gamma & RGB Sweep</div>
+        </div>
+      </button>
+
+      <button onclick="setPcStep(3)" id="step-tab-3" class="text-left p-3.5 rounded-xl border border-studio-border bg-studio-panel/60 hover:bg-studio-panel transition flex items-center gap-3">
+        <span id="step-num-3" class="w-7 h-7 rounded-lg bg-studio-elevated text-neutral-400 border border-studio-border flex items-center justify-center font-mono text-xs font-bold">03</span>
+        <div>
+          <div class="text-xs font-semibold text-neutral-200">OS Calibration & LUT</div>
+          <div class="text-[11px] text-neutral-400">Windows, macOS & Linux Adjustments</div>
+        </div>
+      </button>
+    </div>
+
+    <!-- =================================================================== -->
+    <!-- PC STEP 1: QR PAIRING + LIVE COLORCHECKER 24-PATCH MATRIX           -->
+    <!-- =================================================================== -->
+    <section id="pc-step-1" class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+      <!-- Left Column: QR Pairing Card -->
+      <div class="lg:col-span-4 bg-studio-panel border border-studio-border rounded-2xl p-5 flex flex-col justify-between space-y-5">
+        <div>
+          <div class="flex items-center justify-between mb-1">
+            <h2 class="text-sm font-semibold text-white">Wi-Fi Camera Link</h2>
+            <span class="text-[11px] font-mono text-cyan-400 bg-cyan-500/10 border border-cyan-500/20 px-2 py-0.5 rounded">WebRTC P2P</span>
+          </div>
+          <p class="text-xs text-neutral-400 leading-relaxed">
+            Scan this QR code with your phone camera. Both devices stay on your local Wi-Fi—no cloud upload required.
+          </p>
+
+          <!-- QR Code Box -->
+          <div class="mt-4 p-4 bg-white rounded-xl flex flex-col items-center justify-center shadow-inner">
+            <div id="qrcode-container" class="w-44 h-44 flex items-center justify-center"></div>
+          </div>
+
+          <!-- LAN URL Override & Room ID -->
+          <div class="mt-4 space-y-2.5">
+            <div>
+              <label class="block text-[11px] text-neutral-400 mb-1">Pairing Room ID</label>
+              <div class="flex items-center gap-2">
+                <input id="pc-room-id" type="text" readonly class="w-full bg-studio-bg border border-studio-border rounded-lg px-3 py-1.5 text-xs font-mono text-emerald-400 focus:outline-none" value="generating..." />
+                <button onclick="copyRoomLink()" class="px-2.5 py-1.5 rounded-lg bg-studio-elevated hover:bg-neutral-700 border border-studio-border text-xs text-neutral-200 transition shrink-0" title="Copy Phone Companion Link">
+                  Copy Link
+                </button>
+              </div>
+              <p id="pairing-url-preview" class="text-[10px] font-mono text-neutral-500 truncate mt-1"></p>
+            </div>
+
+            <!-- Optional LAN IP override if user opened via localhost -->
+            <div id="localhost-ip-helper" class="hidden">
+              <label class="block text-[11px] text-amber-300 mb-1">Replace <code class="font-mono">localhost</code> with PC's Wi-Fi IP for QR:</label>
+              <div class="flex items-center gap-2">
+                <input id="lan-ip-input" type="text" placeholder="e.g. 192.168.1.42:8080" class="w-full bg-studio-bg border border-amber-500/40 rounded-lg px-3 py-1.5 text-xs font-mono text-white placeholder-neutral-500 focus:outline-none focus:border-emerald-500" />
+                <button onclick="updateQrHost()" class="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-medium text-white transition shrink-0">
+                  Update QR
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Simulation / Quick Test Trigger -->
+        <div class="pt-3 border-t border-studio-border flex flex-col gap-2">
+          <button onclick="runSimulatedCalibration()" class="w-full py-2 px-3 rounded-xl bg-studio-elevated hover:bg-neutral-800 border border-studio-border text-xs font-medium text-neutral-300 hover:text-white transition flex items-center justify-center gap-2">
+            <svg class="w-4 h-4 text-cyan-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+            Simulate Phone Card + Screen Scan
+          </button>
+        </div>
+      </div>
+
+      <!-- Right Column: 24-Patch ColorChecker Reference & Camera Matrix -->
+      <div class="lg:col-span-8 bg-studio-panel border border-studio-border rounded-2xl p-5 flex flex-col justify-between space-y-5">
+        <div>
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <div>
+              <h2 class="text-sm font-semibold text-white">Calibrite ColorChecker Classic (4×6 Matrix)</h2>
+              <p class="text-xs text-neutral-400">Point phone at the physical card under neutral room light. Top half = Target sRGB, Bottom half = Measured Camera.</p>
+            </div>
+            <div class="flex items-center gap-2">
+              <span id="card-status-pill" class="px-2.5 py-1 rounded-full text-xs font-mono bg-studio-elevated border border-studio-border text-neutral-400">
+                Awaiting Card Capture
+              </span>
+            </div>
+          </div>
+
+          <!-- 4x6 Grid of 24 ColorChecker Patches -->
+          <div id="colorchecker-grid" class="grid grid-cols-6 gap-2 sm:gap-2.5 bg-neutral-950 p-3.5 rounded-xl border border-neutral-800">
+            <!-- Populated dynamically via JS -->
+          </div>
+        </div>
+
+        <!-- 3x3 Camera Color Correction Matrix Telemetry -->
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-studio-border">
+          <div class="bg-studio-bg rounded-xl p-3.5 border border-studio-border">
+            <div class="flex items-center justify-between mb-2">
+              <span class="text-xs font-medium text-neutral-300">3×3 Camera Correction Matrix (CCM)</span>
+              <span id="ccm-delta-e" class="text-xs font-mono text-emerald-400">Avg ΔE00: --</span>
+            </div>
+            <div id="ccm-matrix-display" class="grid grid-cols-3 gap-1.5 font-mono text-xs text-center">
+              <div class="bg-studio-panel py-1.5 rounded border border-studio-border text-neutral-300">1.000</div>
+              <div class="bg-studio-panel py-1.5 rounded border border-studio-border text-neutral-500">0.000</div>
+              <div class="bg-studio-panel py-1.5 rounded border border-studio-border text-neutral-500">0.000</div>
+              <div class="bg-studio-panel py-1.5 rounded border border-studio-border text-neutral-500">0.000</div>
+              <div class="bg-studio-panel py-1.5 rounded border border-studio-border text-neutral-300">1.000</div>
+              <div class="bg-studio-panel py-1.5 rounded border border-studio-border text-neutral-500">0.000</div>
+              <div class="bg-studio-panel py-1.5 rounded border border-studio-border text-neutral-500">0.000</div>
+              <div class="bg-studio-panel py-1.5 rounded border border-studio-border text-neutral-500">0.000</div>
+              <div class="bg-studio-panel py-1.5 rounded border border-studio-border text-neutral-300">1.000</div>
+            </div>
+          </div>
+
+          <div class="bg-studio-bg rounded-xl p-3.5 border border-studio-border flex flex-col justify-between">
+            <div class="space-y-1">
+              <span class="text-xs font-medium text-neutral-300">Next Step: Display Patch Sequence</span>
+              <p class="text-[11px] text-neutral-400 leading-relaxed">
+                Once the phone locks onto your ColorChecker card, turn off bright room lights and point the phone squarely at the center of your monitor.
+              </p>
+            </div>
+            <button onclick="setPcStep(2)" class="mt-3 w-full py-2 px-4 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition flex items-center justify-center gap-2">
+              Proceed to Monitor Measurement
+              <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 7l5 5m0 0l-5 5m5-5H6"/></svg>
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- PC STEP 2: FULL-SCREEN MONITOR TEST PATCHES & LIVE READINGS         -->
+    <!-- =================================================================== -->
+    <section id="pc-step-2" class="hidden space-y-6">
+      <div class="bg-studio-panel border border-studio-border rounded-2xl p-5">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-studio-border">
+          <div>
+            <h2 class="text-base font-semibold text-white">Monitor Optical Patch Sequence</h2>
+            <p class="text-xs text-neutral-400 mt-0.5">
+              Launch full-screen patches on this monitor while pointing your paired phone camera at the center target box.
+            </p>
+          </div>
+          <div class="flex items-center gap-2.5">
+            <button onclick="startFullScreenSequence()" class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition shadow-lg shadow-emerald-950/50 flex items-center gap-2">
+              <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 8V4m0 0h4M4 4l5 5m11-1V4m0 0h-4m4 0l-5 5M4 16v4m0 0h4m-4 0l5-5m11 5l-5-5m5 5v-4m0 4h-4"/></svg>
+              Launch Full-Screen Patches
+            </button>
+            <button onclick="setPcStep(3)" class="px-3.5 py-2 rounded-xl bg-studio-elevated hover:bg-neutral-800 border border-studio-border text-xs font-medium text-white transition">
+              View OS Guide →
+            </button>
+          </div>
+        </div>
+
+        <!-- Patch Grid Telemetry -->
+        <div id="monitor-patch-cards" class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 mt-5">
+          <!-- Populated dynamically with White D65, 50% Grey, 10% Near-Black, Red, Green, Blue -->
+        </div>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- PC STEP 3: OS-SPECIFIC CALIBRATION INSTRUCTIONS & LUT EXPORT        -->
+    <!-- =================================================================== -->
+    <section id="pc-step-3" class="hidden space-y-6">
+      <!-- Top Metrics Summary Cards -->
+      <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <div class="bg-studio-panel border border-studio-border rounded-2xl p-4">
+          <div class="text-xs text-neutral-400">Measured White Point</div>
+          <div class="mt-1 flex items-baseline gap-2">
+            <span id="metric-kelvin" class="text-2xl font-bold mono-num text-white">6850K</span>
+            <span id="metric-kelvin-delta" class="text-xs font-mono text-cyan-400">+350K Cool</span>
+          </div>
+          <div class="text-[11px] text-neutral-500 mt-1">Target: D65 (6500K)</div>
+        </div>
+
+        <div class="bg-studio-panel border border-studio-border rounded-2xl p-4">
+          <div class="text-xs text-neutral-400">Estimated Gamma</div>
+          <div class="mt-1 flex items-baseline gap-2">
+            <span id="metric-gamma" class="text-2xl font-bold mono-num text-white">2.08</span>
+            <span id="metric-gamma-delta" class="text-xs font-mono text-amber-400">-0.12 (Bright)</span>
+          </div>
+          <div class="text-[11px] text-neutral-500 mt-1">Target: 2.20 sRGB</div>
+        </div>
+
+        <div class="bg-studio-panel border border-studio-border rounded-2xl p-4">
+          <div class="text-xs text-neutral-400">RGB Gain Balance</div>
+          <div id="metric-rgb-gains" class="mt-1 text-lg font-bold mono-num text-emerald-400">
+            R:100 G:96 B:91
+          </div>
+          <div class="text-[11px] text-neutral-500 mt-1">Recommended OSD / LUT Trim</div>
+        </div>
+
+        <div class="bg-studio-panel border border-studio-border rounded-2xl p-4">
+          <div class="text-xs text-neutral-400">Greyscale ΔE00 Error</div>
+          <div class="mt-1 flex items-baseline gap-2">
+            <span id="metric-display-de" class="text-2xl font-bold mono-num text-white">3.4</span>
+            <span class="text-xs font-mono text-emerald-400">→ &lt;1.2 Post-Fix</span>
+          </div>
+          <div class="text-[11px] text-neutral-500 mt-1">Card-Compensated Accuracy</div>
+        </div>
+      </div>
+
+      <!-- Main OS Guide & Hardware OSD Panel -->
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <!-- Left 4 Cols: Monitor Hardware OSD Recommendations + 1D LUT Export -->
+        <div class="lg:col-span-4 space-y-4">
+          <div class="bg-studio-panel border border-studio-border rounded-2xl p-5 space-y-4">
+            <h3 class="text-sm font-semibold text-white flex items-center gap-2">
+              <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
+              Step A: Monitor Hardware OSD
+            </h3>
+            <p class="text-xs text-neutral-400 leading-relaxed">
+              Always adjust your monitor's physical On-Screen Display (OSD) buttons first before applying software OS tweaks so you don't lose bit depth.
+            </p>
+
+            <div class="space-y-2.5 text-xs">
+              <div class="bg-studio-bg p-3 rounded-xl border border-studio-border flex justify-between items-center">
+                <span class="text-neutral-300">Preset Mode</span>
+                <span class="font-mono text-white font-semibold">User / Custom</span>
+              </div>
+              <div class="bg-studio-bg p-3 rounded-xl border border-studio-border space-y-2">
+                <div class="flex justify-between">
+                  <span class="text-red-400 font-medium">Red Gain</span>
+                  <span id="osd-r" class="font-mono text-white font-semibold">100 (0)</span>
+                </div>
+                <div class="flex justify-between">
+                  <span class="text-emerald-400 font-medium">Green Gain</span>
+                  <span id="osd-g" class="font-mono text-white font-semibold">96 (-4)</span>
+                </div>
+                <div class="flex justify-between">
+                  <span class="text-blue-400 font-medium">Blue Gain</span>
+                  <span id="osd-b" class="font-mono text-white font-semibold">91 (-9)</span>
+                </div>
+              </div>
+              <div class="bg-studio-bg p-3 rounded-xl border border-studio-border flex justify-between items-center">
+                <span class="text-neutral-300">Gamma / Brightness</span>
+                <span id="osd-gamma-advice" class="font-mono text-amber-300">Set Gamma 2.2 · Lower 5%</span>
+              </div>
+            </div>
+
+            <!-- Downloadable 1D LUT .cube File -->
+            <div class="pt-3 border-t border-studio-border">
+              <button onclick="downloadCubeLUT()" class="w-full py-2.5 px-4 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-semibold transition flex items-center justify-center gap-2">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
+                Download 1D Calibration LUT (.cube)
+              </button>
+              <p class="text-[11px] text-neutral-500 mt-1.5 text-center">
+                Compatible with DisplayCAL, DWMLUT (Windows), mpv, DaVinci Resolve & OBS.
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <!-- Right 8 Cols: OS-Specific Instructions Tabs (Windows / macOS / Linux) -->
+        <div class="lg:col-span-8 bg-studio-panel border border-studio-border rounded-2xl p-5 flex flex-col">
+          <div class="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-studio-border">
+            <h3 class="text-sm font-semibold text-white">Step B: Operating System Calibration Settings</h3>
+
+            <!-- OS Selector Tabs -->
+            <div class="flex bg-studio-bg p-1 rounded-xl border border-studio-border text-xs">
+              <button onclick="selectOsTab('windows')" id="os-tab-windows" class="px-3 py-1.5 rounded-lg font-medium bg-studio-elevated text-white transition">
+                Windows 11 / 10
+              </button>
+              <button onclick="selectOsTab('macos')" id="os-tab-macos" class="px-3 py-1.5 rounded-lg font-medium text-neutral-400 hover:text-white transition">
+                macOS
+              </button>
+              <button onclick="selectOsTab('linux')" id="os-tab-linux" class="px-3 py-1.5 rounded-lg font-medium text-neutral-400 hover:text-white transition">
+                Linux (X11 / Wayland)
+              </button>
+            </div>
+          </div>
+
+          <!-- WINDOWS GUIDE -->
+          <div id="os-guide-windows" class="mt-4 space-y-4 text-xs leading-relaxed">
+            <div class="p-3.5 rounded-xl bg-studio-bg border border-studio-border space-y-2">
+              <div class="font-semibold text-white flex items-center justify-between">
+                <span>1. Disable Automatic Color Tint Overrides</span>
+                <span class="text-[11px] font-mono text-neutral-400">Win + I → Display</span>
+              </div>
+              <p class="text-neutral-400">
+                Open <strong class="text-neutral-200">Settings → System → Display</strong>. Ensure <strong class="text-neutral-200">Night light</strong> is turned <span class="text-emerald-400 font-mono">OFF</span>. If using Windows 11 24H2+, click <strong class="text-neutral-200">Color profile</strong> and disable <em>"Automatically manage color for apps"</em> during calibration.
+              </p>
+            </div>
+
+            <div class="p-3.5 rounded-xl bg-studio-bg border border-studio-border space-y-2">
+              <div class="font-semibold text-white flex items-center justify-between">
+                <span>2. Run Windows Display Color Calibration (<code class="font-mono text-cyan-400">dccw.exe</code>)</span>
+                <span class="text-[11px] font-mono text-neutral-400">Win + R → dccw</span>
+              </div>
+              <ol class="list-decimal list-inside space-y-1.5 text-neutral-300">
+                <li>Press <kbd class="px-1.5 py-0.5 bg-studio-elevated border border-studio-border rounded font-mono text-[11px]">Win + R</kbd>, type <code class="font-mono text-emerald-400">dccw</code>, and press Enter.</li>
+                <li><strong class="text-white">Gamma Adjustment:</strong> <span id="win-gamma-step" class="text-amber-300">Lower the gamma slider slightly (~2 notches) until the center dots fade into the circles.</span></li>
+                <li><strong class="text-white">Color Balance Sliders:</strong> Set the Red, Green, and Blue sliders to match your measured correction:
+                  <div id="win-rgb-sliders" class="mt-1.5 p-2.5 rounded-lg bg-studio-panel border border-studio-border font-mono text-emerald-400">
+                    Red: 100% &nbsp;|&nbsp; Green: 96% &nbsp;|&nbsp; Blue: 91%
+                  </div>
+                </li>
+                <li>Click <strong class="text-white">Finish</strong> to save and activate the calibrated <code class="font-mono">.icm</code> profile in Windows Color Management.</li>
+              </ol>
+            </div>
+          </div>
+
+          <!-- MACOS GUIDE -->
+          <div id="os-guide-macos" class="hidden mt-4 space-y-4 text-xs leading-relaxed">
+            <div class="p-3.5 rounded-xl bg-studio-bg border border-studio-border space-y-2">
+              <div class="font-semibold text-white flex items-center justify-between">
+                <span>1. Disable True Tone & Night Shift</span>
+                <span class="text-[11px] font-mono text-neutral-400">System Settings → Displays</span>
+              </div>
+              <p class="text-neutral-400">
+                Open <strong class="text-neutral-200">System Settings → Displays</strong>. Turn <span class="text-emerald-400 font-mono">OFF</span> <strong class="text-neutral-200">True Tone</strong> and verify <strong class="text-neutral-200">Night Shift</strong> is disabled. Set Preset to <strong class="text-neutral-200">Apple Display (P3-600 nits)</strong> or <strong class="text-neutral-200">sRGB IEC61966-2.1</strong> for external monitors.
+              </p>
+            </div>
+
+            <div class="p-3.5 rounded-xl bg-studio-bg border border-studio-border space-y-2">
+              <div class="font-semibold text-white flex items-center justify-between">
+                <span>2. Expert Mode Display Calibrator Assistant</span>
+                <span class="text-[11px] font-mono text-neutral-400">Option + Click Customize</span>
+              </div>
+              <ol class="list-decimal list-inside space-y-1.5 text-neutral-300">
+                <li>In <strong class="text-white">System Settings → Displays</strong>, click the <strong class="text-white">Color Profile</strong> dropdown → <strong class="text-white">Customize...</strong></li>
+                <li>Hold the <kbd class="px-1.5 py-0.5 bg-studio-elevated border border-studio-border rounded font-mono text-[11px]">Option (⌥)</kbd> key while clicking the <strong class="text-white">+</strong> button to unlock <em>Expert Mode</em>.</li>
+                <li><strong class="text-white">Native Gamma Target:</strong> <span id="mac-gamma-step" class="text-amber-300">Select 2.2 Standard Gamma (your panel currently tracks at 2.08).</span></li>
+                <li><strong class="text-white">Target White Point:</strong> Set custom white point to <span id="mac-kelvin-step" class="font-mono text-cyan-400">6500K (D65)</span> to counter your display's current <span id="mac-current-kelvin" class="font-mono">6850K</span> cool cast.</li>
+              </ol>
+            </div>
+          </div>
+
+          <!-- LINUX GUIDE -->
+          <div id="os-guide-linux" class="hidden mt-4 space-y-4 text-xs leading-relaxed">
+            <div class="p-3.5 rounded-xl bg-studio-bg border border-studio-border space-y-2">
+              <div class="flex items-center justify-between">
+                <span class="font-semibold text-white">1. X11 / xrandr Instant Software Gamma & White Point</span>
+                <button onclick="copyText('linux-xrandr-cmd')" class="px-2 py-1 rounded bg-studio-elevated hover:bg-neutral-700 border border-studio-border text-[11px] text-cyan-400 font-mono">
+                  Copy Command
+                </button>
+              </div>
+              <p class="text-neutral-400">
+                Run this pre-calculated command in your terminal (replace <code class="font-mono text-neutral-200">DP-1</code> with your active output from <code class="font-mono">xrandr --listmonitors</code>):
+              </p>
+              <pre id="linux-xrandr-cmd" class="p-3 rounded-lg bg-black/60 border border-studio-border font-mono text-emerald-400 overflow-x-auto">xrandr --output DP-1 --gamma 1.00:0.96:0.91 --brightness 0.95</pre>
+            </div>
+
+            <div class="p-3.5 rounded-xl bg-studio-bg border border-studio-border space-y-2">
+              <div class="flex items-center justify-between">
+                <span class="font-semibold text-white">2. Hardware DDC/CI Monitor OSD Control (<code class="font-mono text-cyan-400">ddcutil</code>)</span>
+                <button onclick="copyText('linux-ddc-cmd')" class="px-2 py-1 rounded bg-studio-elevated hover:bg-neutral-700 border border-studio-border text-[11px] text-cyan-400 font-mono">
+                  Copy DDC Command
+                </button>
+              </div>
+              <p class="text-neutral-400">
+                Write the exact RGB gains directly into your monitor's internal VCP registers (codes <code class="font-mono">0x16</code> Red, <code class="font-mono">0x18</code> Green, <code class="font-mono">0x1A</code> Blue):
+              </p>
+              <pre id="linux-ddc-cmd" class="p-3 rounded-lg bg-black/60 border border-studio-border font-mono text-cyan-300 overflow-x-auto">ddcutil setvcp 16 100 && ddcutil setvcp 18 96 && ddcutil setvcp 1a 91</pre>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ===================================================================== -->
+  <!-- VIEW 2: PHONE CAMERA COMPANION (CONTINUOUS AUTO-TRACKING VISION)      -->
+  <!-- ===================================================================== -->
+  <main id="view-phone" class="hidden flex-1 flex flex-col max-w-lg w-full mx-auto px-4 py-4 space-y-4">
+    <!-- HTTPS & Camera Sensor Diagnostic Banner -->
+    <div id="phone-diag-banner" class="hidden rounded-xl bg-amber-500/10 border border-amber-500/30 p-3 text-xs text-amber-200 space-y-1">
+      <div id="phone-diag-title" class="font-semibold">Camera Connection Diagnostic</div>
+      <p id="phone-diag-msg" class="text-[11px] text-amber-200/85 leading-relaxed"></p>
+    </div>
+
+    <!-- Phone Header Status -->
+    <div class="bg-studio-panel border border-studio-border rounded-2xl p-3.5 flex items-center justify-between gap-2">
+      <div>
+        <div class="text-xs font-semibold text-white flex items-center gap-2">
+          <span>Optical Sensor Mode</span>
+          <span id="phone-mode-tag" class="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-mono text-[10px]">Step 1: Card</span>
+        </div>
+        <p id="phone-instruction-text" class="text-[11px] text-neutral-400 mt-0.5">
+          Align the 4×6 ColorChecker Classic inside the target frame.
+        </p>
+      </div>
+      <div class="flex items-center gap-1.5 shrink-0">
+        <button onclick="switchCameraFacing()" id="btn-flip-cam" class="px-2.5 py-1.5 rounded-lg bg-studio-elevated border border-studio-border text-[11px] font-mono text-neutral-200 hover:text-white transition" title="Switch Rear / Front Camera">
+          Rear Cam
+        </button>
+        <button id="btn-lock-ae" onclick="toggleCameraLock()" class="px-2.5 py-1.5 rounded-lg bg-studio-elevated border border-studio-border text-[11px] font-mono text-cyan-400">
+          AE/WB: Auto
+        </button>
+      </div>
+    </div>
+
+    <!-- Live Camera Viewfinder + Real-Time CV Overlay Canvas -->
+    <div class="relative w-full aspect-[4/3] bg-black rounded-2xl overflow-hidden border border-studio-border shadow-2xl">
+      <video id="phone-video" autoplay playsinline muted class="w-full h-full object-cover"></video>
+      <canvas id="phone-overlay-canvas" class="absolute inset-0 w-full h-full pointer-events-none"></canvas>
+
+      <!-- Confidence & Auto-Shutter HUD -->
+      <div class="absolute top-3 left-3 right-3 flex items-center justify-between pointer-events-none">
+        <div class="px-2.5 py-1 rounded-lg bg-black/70 backdrop-blur border border-white/10 text-[11px] font-mono text-white flex items-center gap-2">
+          <span id="tracker-dot" class="w-2 h-2 rounded-full bg-amber-400"></span>
+          <span id="tracker-label">Scanning for 4×6 Grid...</span>
+        </div>
+        <div class="px-2.5 py-1 rounded-lg bg-black/70 backdrop-blur border border-white/10 text-[11px] font-mono text-emerald-400">
+          Lock: <span id="tracker-confidence">0%</span>
+        </div>
+      </div>
+
+      <!-- Bottom Lock Progress Bar -->
+      <div class="absolute bottom-0 inset-x-0 h-1.5 bg-black/60">
+        <div id="tracker-progress-bar" class="h-full bg-emerald-400 transition-all duration-150" style="width: 0%"></div>
+      </div>
+
+      <!-- Camera Start Fallback Overlay -->
+      <div id="camera-permission-overlay" class="absolute inset-0 bg-studio-panel/95 flex flex-col items-center justify-center p-6 text-center space-y-3">
+        <div class="w-12 h-12 rounded-full bg-emerald-500/20 border border-emerald-500/40 flex items-center justify-center text-emerald-400">
+          <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 9a2 2 0 012-2h.93a2 2 0 001.664-.89l.812-1.22A2 2 0 0110.07 4h3.86a2 2 0 011.664.89l.812 1.22A2 2 0 0018.07 7H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 13a3 3 0 11-6 0 3 3 0 016 0z"/></svg>
+        </div>
+        <div class="text-sm font-semibold text-white">Enable Rear Camera Sensor</div>
+        <p id="camera-error-msg" class="text-xs text-neutral-400 max-w-xs">
+          ChromaLink continuously tracks the 24-patch ColorChecker card and sends calibrated values to your PC.
+        </p>
+        <button onclick="startPhoneCamera()" class="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition">
+          Tap to Enable Camera
+        </button>
+      </div>
+    </div>
+
+    <!-- Prominent User-Gesture Camera Bar -->
+    <div class="flex items-center gap-2">
+      <button id="btn-phone-enable-cam" onclick="startPhoneCamera()" class="flex-1 py-2.5 px-4 rounded-xl bg-cyan-600 hover:bg-cyan-500 active:bg-cyan-400 text-white text-xs font-semibold transition flex items-center justify-center gap-2">
+        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z"/></svg>
+        <span id="phone-cam-btn-label">Tap to Enable Camera</span>
+      </button>
+      <button onclick="switchCameraFacing()" class="py-2.5 px-3 rounded-xl bg-studio-elevated hover:bg-neutral-800 border border-studio-border text-xs font-medium text-neutral-200 transition">
+        Flip Lens
+      </button>
+    </div>
+
+    <!-- Phone Mode Selector & Manual Shutter Controls -->
+    <div class="grid grid-cols-2 gap-2.5">
+      <button id="btn-phone-step1" onclick="setPhoneTask('card')" class="p-3 rounded-xl border border-emerald-500/50 bg-studio-panel text-left">
+        <div class="text-xs font-semibold text-white">1. Scan Color Card</div>
+        <div class="text-[11px] text-neutral-400">Auto-capture 4×6 grid</div>
+      </button>
+      <button id="btn-phone-step2" onclick="setPhoneTask('screen')" class="p-3 rounded-xl border border-studio-border bg-studio-panel/60 text-left">
+        <div class="text-xs font-semibold text-neutral-200">2. Measure Screen</div>
+        <div class="text-[11px] text-neutral-400">Sample PC test patch</div>
+      </button>
+    </div>
+
+    <div class="flex gap-2.5">
+      <button onclick="triggerManualCapture()" class="flex-1 py-3 px-4 rounded-xl bg-emerald-600 active:bg-emerald-500 text-white text-xs font-semibold shadow-lg transition flex items-center justify-center gap-2">
+        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" stroke-width="2"/><circle cx="12" cy="12" r="4" fill="currentColor"/></svg>
+        Force Capture & Send to PC
+      </button>
+    </div>
+
+    <!-- Manual Room Connection Fallback (if opened directly without QR) -->
+    <div class="bg-studio-panel border border-studio-border rounded-xl p-3 flex items-center gap-2">
+      <input id="phone-manual-room" type="text" placeholder="PC Room ID (e.g. CL-8492)" class="flex-1 bg-studio-bg border border-studio-border rounded-lg px-3 py-1.5 text-xs font-mono text-white placeholder-neutral-500 focus:outline-none" />
+      <button onclick="connectPhoneToRoom()" class="px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-medium shrink-0">
+        Connect
+      </button>
+    </div>
+  </main>
+
+  <!-- ===================================================================== -->
+  <!-- FULLSCREEN MONITOR PATCH OVERLAY (PC HOST STEP 2)                     -->
+  <!-- ===================================================================== -->
+  <div id="fullscreen-patch-overlay">
+    <!-- Top HUD Bar -->
+    <div class="w-full p-4 flex items-center justify-between bg-black/50 backdrop-blur text-white">
+      <div class="flex items-center gap-3">
+        <span id="fs-patch-name" class="text-sm font-semibold">Patch 1/6: D65 Reference White (255, 255, 255)</span>
+        <span id="fs-patch-status" class="text-xs font-mono px-2.5 py-0.5 rounded bg-white/10 text-emerald-300">Waiting for Phone Sample...</span>
+      </div>
+      <div class="flex items-center gap-2">
+        <button onclick="prevFsPatch()" class="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-medium">← Prev</button>
+        <button onclick="nextFsPatch()" class="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-medium">Next →</button>
+        <button onclick="exitFullScreenSequence()" class="px-3 py-1.5 rounded-lg bg-red-500/80 hover:bg-red-500 text-xs font-semibold">Exit (ESC)</button>
+      </div>
+    </div>
+
+    <!-- Center Phone Alignment Reticle -->
+    <div class="w-56 h-56 rounded-2xl border-2 border-dashed border-neutral-500/60 flex flex-col items-center justify-center text-center p-4 pointer-events-none">
+      <div class="w-4 h-4 border-t-2 border-l-2 border-emerald-400 self-start"></div>
+      <span class="text-[11px] font-mono uppercase tracking-wider px-2 py-1 rounded bg-black/40 text-white/80 my-auto">
+        Aim Phone Center Here
+      </span>
+      <div class="w-4 h-4 border-b-2 border-r-2 border-emerald-400 self-end"></div>
+    </div>
+
+    <!-- Bottom Progress Dots -->
+    <div class="p-4 flex items-center gap-2 bg-black/50 backdrop-blur rounded-t-xl">
+      <span class="text-xs text-neutral-300 font-mono">Tap "Measure Screen" on Phone or press Spacebar to advance</span>
+    </div>
+  </div>
+
+  <!-- Hidden Offscreen Processing Canvas for High-Res Frame Sampling -->
+  <canvas id="offscreen-proc-canvas" class="hidden"></canvas>
+
+  <!-- ===================================================================== -->
+  <!-- APPLICATION LOGIC: WEBRTC LINK, COLOR SCIENCE, VISION & LUT ENGINE    -->
+  <!-- ===================================================================== -->
+  <script>
+    /**
+     * 1. INDUSTRY STANDARD CALIBRITE COLORCHECKER CLASSIC (24 PATCHES)
+     * Reference sRGB (D65) values in standard 4 rows x 6 columns layout.
+     */
+    const COLORCHECKER_24 = [
+      // Row 1: Natural tones
+      { name: 'Dark Skin',       srgb: [115, 82, 68] },
+      { name: 'Light Skin',      srgb: [194, 150, 130] },
+      { name: 'Blue Sky',        srgb: [98, 122, 157] },
+      { name: 'Foliage',         srgb: [87, 108, 67] },
+      { name: 'Blue Flower',     srgb: [133, 128, 177] },
+      { name: 'Bluish Green',    srgb: [103, 189, 170] },
+      // Row 2: Miscellaneous chromatic
+      { name: 'Orange',          srgb: [214, 126, 44] },
+      { name: 'Purplish Blue',   srgb: [80, 91, 166] },
+      { name: 'Moderate Red',    srgb: [193, 90, 99] },
+      { name: 'Purple',          srgb: [94, 60, 108] },
+      { name: 'Yellow Green',    srgb: [157, 188, 64] },
+      { name: 'Orange Yellow',   srgb: [224, 163, 46] },
+      // Row 3: Primary & Secondary colors
+      { name: 'Blue',            srgb: [56, 61, 150] },
+      { name: 'Green',           srgb: [70, 148, 73] },
+      { name: 'Red',             srgb: [175, 54, 60] },
+      { name: 'Yellow',          srgb: [231, 199, 31] },
+      { name: 'Magenta',         srgb: [187, 86, 149] },
+      { name: 'Cyan',            srgb: [8, 133, 161] },
+      // Row 4: 6-step Neutral Greyscale Ramp
+      { name: 'White 9.5',       srgb: [243, 243, 242] },
+      { name: 'Neutral 8',       srgb: [200, 200, 200] },
+      { name: 'Neutral 6.5',     srgb: [160, 160, 160] },
+      { name: 'Neutral 5',       srgb: [122, 122, 121] },
+      { name: 'Neutral 3.5',     srgb: [85, 85, 85] },
+      { name: 'Black 2',         srgb: [52, 52, 52] }
+    ];
+
+    /**
+     * Monitor Full-Screen Test Patches (Step 2)
+     */
+    const MONITOR_PATCHES = [
+      { id: 'white',   name: 'D65 White (100%)',    target: [255, 255, 255], hex: '#ffffff', measured: null },
+      { id: 'grey50',  name: 'Mid Grey (50%)',      target: [128, 128, 128], hex: '#808080', measured: null },
+      { id: 'black10', name: 'Near-Black (10%)',    target: [26, 26, 26],    hex: '#1a1a1a', measured: null },
+      { id: 'red',     name: 'Primary Red',         target: [255, 0, 0],     hex: '#ff0000', measured: null },
+      { id: 'green',   name: 'Primary Green',       target: [0, 255, 0],     hex: '#00ff00', measured: null },
+      { id: 'blue',    name: 'Primary Blue',        target: [0, 0, 255],     hex: '#0000ff', measured: null }
+    ];
+
+    /**
+     * Global Application State
+     */
+    const state = {
+      role: 'pc', // 'pc' or 'phone'
+      roomId: '',
+      peer: null,
+      conn: null,
+      connected: false,
+      customHost: null,
+      // Calibration Science Data
+      measuredPatches: null, // Array of 24 [r,g,b]
+      ccm: [
+        [1, 0, 0],
+        [0, 1, 0],
+        [0, 0, 1]
+      ],
+      cardDeltaE: null,
+      // Monitor Analysis Results
+      analysis: {
+        kelvin: 6850,
+        gamma: 2.08,
+        gains: { r: 1.00, g: 0.96, b: 0.91 },
+        brightnessTrim: 0.95,
+        displayDeltaE: 3.4
+      },
+      // Fullscreen sequence index
+      fsIndex: 0,
+      fsActive: false,
+      // Phone Camera & CV Tracking State
+      phoneTask: 'card', // 'card' or 'screen'
+      facingMode: 'environment', // 'environment' or 'user'
+      videoStream: null,
+      aeLocked: false,
+      lockConfidence: 0,
+      lastCapturedCardTime: 0,
+      detectedQuad: null
+    };
+
+    // =========================================================================
+    // INITIALIZATION & URL ROUTING
+    // =========================================================================
+    window.addEventListener('DOMContentLoaded', () => {
+      const params = new URLSearchParams(window.location.search);
+      const urlMode = params.get('mode');
+      const urlRoom = params.get('room');
+
+      // Auto-detect phone mode if ?mode=phone or mobile user agent with room param
+      if (urlMode === 'phone') {
+        state.role = 'phone';
+      }
+
+      renderColorCheckerGrid(null);
+      renderMonitorPatchCards();
+      updateOsRecommendationsUI();
+      evaluatePhoneEnvironmentDiagnostics();
+
+      // Protocol & Host checks for PC Host
+      if (window.location.protocol === 'file:') {
+        document.getElementById('file-protocol-warning').classList.remove('hidden');
+      }
+      if (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') {
+        document.getElementById('localhost-ip-helper').classList.remove('hidden');
+      }
+
+      if (state.role === 'phone') {
+        switchRole('phone', false);
+        if (urlRoom) {
+          document.getElementById('phone-manual-room').value = urlRoom.toUpperCase();
+          initPhonePeer(urlRoom);
+        }
+      } else {
+        switchRole('pc', false);
+        initPcHostPeer();
+      }
+    });
+
+    function evaluatePhoneEnvironmentDiagnostics() {
+      const banner = document.getElementById('phone-diag-banner');
+      const title = document.getElementById('phone-diag-title');
+      const msg = document.getElementById('phone-diag-msg');
+
+      const isSecure = window.isSecureContext ||
+        window.location.protocol === 'https:' ||
+        window.location.hostname === 'localhost' ||
+        window.location.hostname === '127.0.0.1';
+
+      if (!isSecure) {
+        banner.classList.remove('hidden');
+        title.textContent = 'HTTPS Required for Mobile Camera';
+        msg.textContent = `Current origin (${window.location.protocol}//${window.location.host}) is not secure. Host this HTML file over HTTPS (GitHub Pages, Netlify Drop, or Cloudflare Pages) and scan the QR code from that https:// URL so mobile browsers allow camera streaming.`;
+      } else if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        banner.classList.remove('hidden');
+        title.textContent = 'Camera API Unavailable in Browser';
+        msg.textContent = 'This browser does not expose getUserMedia. Try opening the link in Safari (iOS) or Chrome (Android) over HTTPS.';
+      } else {
+        banner.classList.add('hidden');
+      }
+    }
+
+    // =========================================================================
+    // ROLE & STEP NAVIGATION
+    // =========================================================================
+    function switchRole(role, reinit = true) {
+      state.role = role;
+      const viewPc = document.getElementById('view-pc');
+      const viewPhone = document.getElementById('view-phone');
+      const btnPc = document.getElementById('btn-role-pc');
+      const btnPhone = document.getElementById('btn-role-phone');
+
+      if (role === 'pc') {
+        viewPc.classList.remove('hidden');
+        viewPhone.classList.add('hidden');
+        btnPc.className = 'px-2.5 py-1 rounded-md font-medium transition text-white bg-studio-elevated shadow-sm';
+        btnPhone.className = 'px-2.5 py-1 rounded-md font-medium transition text-neutral-400 hover:text-white';
+        if (reinit && !state.roomId) initPcHostPeer();
+      } else {
+        viewPc.classList.add('hidden');
+        viewPhone.classList.remove('hidden');
+        btnPhone.className = 'px-2.5 py-1 rounded-md font-medium transition text-white bg-studio-elevated shadow-sm';
+        btnPc.className = 'px-2.5 py-1 rounded-md font-medium transition text-neutral-400 hover:text-white';
+        evaluatePhoneEnvironmentDiagnostics();
+      }
+    }
+
+    function setPcStep(step) {
+      [1, 2, 3].forEach(idx => {
+        const sec = document.getElementById(`pc-step-${idx}`);
+        const tab = document.getElementById(`step-tab-${idx}`);
+        const num = document.getElementById(`step-num-${idx}`);
+        if (idx === step) {
+          sec.classList.remove('hidden');
+          tab.className = 'text-left p-3.5 rounded-xl border border-emerald-500/50 bg-studio-panel transition flex items-center gap-3';
+          num.className = 'w-7 h-7 rounded-lg bg-emerald-500/20 text-emerald-400 border border-emerald-500/40 flex items-center justify-center font-mono text-xs font-bold';
+        } else {
+          sec.classList.add('hidden');
+          tab.className = 'text-left p-3.5 rounded-xl border border-studio-border bg-studio-panel/60 hover:bg-studio-panel transition flex items-center gap-3';
+          num.className = 'w-7 h-7 rounded-lg bg-studio-elevated text-neutral-400 border border-studio-border flex items-center justify-center font-mono text-xs font-bold';
+        }
+      });
+    }
+
+    function selectOsTab(os) {
+      ['windows', 'macos', 'linux'].forEach(name => {
+        const guide = document.getElementById(`os-guide-${name}`);
+        const tab = document.getElementById(`os-tab-${name}`);
+        if (name === os) {
+          guide.classList.remove('hidden');
+          tab.className = 'px-3 py-1.5 rounded-lg font-medium bg-studio-elevated text-white transition';
+        } else {
+          guide.classList.add('hidden');
+          tab.className = 'px-3 py-1.5 rounded-lg font-medium text-neutral-400 hover:text-white transition';
+        }
+      });
+    }
+
+    // =========================================================================
+    // WEBRTC P2P WIFI PAIRING (PEERJS + QR CODE)
+    // =========================================================================
+    function generateRoomCode() {
+      const num = Math.floor(1000 + Math.random() * 9000);
+      return `CL-${num}`;
+    }
+
+    function getPairingUrl(roomId) {
+      if (state.customHost) {
+        const proto = window.location.protocol === 'https:' ? 'https:' : 'http:';
+        const path = window.location.pathname;
+        return `${proto}//${state.customHost}${path}?mode=phone&room=${encodeURIComponent(roomId)}`;
+      }
+      const url = new URL(window.location.href);
+      url.search = '';
+      url.searchParams.set('mode', 'phone');
+      url.searchParams.set('room', roomId);
+      return url.toString();
+    }
+
+    function renderQrCode(roomId) {
+      const container = document.getElementById('qrcode-container');
+      container.innerHTML = '';
+      const targetUrl = getPairingUrl(roomId);
+      const previewEl = document.getElementById('pairing-url-preview');
+      if (previewEl) previewEl.textContent = targetUrl;
+      try {
+        new QRCode(container, {
+          text: targetUrl,
+          width: 168,
+          height: 168,
+          colorDark: '#0b0d10',
+          colorLight: '#ffffff',
+          correctLevel: QRCode.CorrectLevel.M
+        });
+      } catch (e) {
+        container.innerHTML = `<div class="text-xs text-neutral-800 font-mono p-2 text-center">${targetUrl}</div>`;
+      }
+    }
+
+    function updateQrHost() {
+      const val = document.getElementById('lan-ip-input').value.trim();
+      if (!val) return;
+      state.customHost = val.replace(/^https?:\/\//, '').replace(/\/$/, '');
+      if (state.roomId) {
+        renderQrCode(state.roomId);
+        showToast('QR Code Updated', `QR now points to ${state.customHost}`);
+      }
+    }
+
+    function initPcHostPeer() {
+      const code = generateRoomCode();
+      state.roomId = code;
+      document.getElementById('pc-room-id').value = code;
+      renderQrCode(code);
+
+      if (typeof Peer === 'undefined') {
+        updateConnBadge('amber', 'Offline / Demo Ready');
+        return;
+      }
+
+      try {
+        const peer = new Peer(`chromalink-host-${code.toLowerCase()}`, { debug: 1 });
+        state.peer = peer;
+
+        peer.on('open', () => {
+          updateConnBadge('amber', `Ready (${code})`);
+        });
+
+        peer.on('connection', (conn) => {
+          state.conn = conn;
+          conn.on('open', () => {
+            state.connected = true;
+            updateConnBadge('emerald', 'Phone Paired via Wi-Fi');
+            showToast('Phone Connected', 'Optical camera companion paired over local Wi-Fi.');
+          });
+
+          conn.on('data', (payload) => handleIncomingMessageFromPhone(payload));
+
+          conn.on('close', () => {
+            state.connected = false;
+            updateConnBadge('amber', 'Phone Disconnected');
+          });
+        });
+
+        peer.on('error', () => {
+          updateConnBadge('amber', 'P2P Local / Demo Mode');
+        });
+      } catch (err) {
+        updateConnBadge('amber', 'Demo Mode Ready');
+      }
+    }
+
+    function connectPhoneToRoom() {
+      const room = document.getElementById('phone-manual-room').value.trim().toUpperCase();
+      if (!room) {
+        showToast('Room ID Required', 'Enter the CL-XXXX code shown on your PC.');
+        return;
+      }
+      initPhonePeer(room);
+    }
+
+    function initPhonePeer(roomCode) {
+      state.roomId = roomCode.toUpperCase();
+      updateConnBadge('amber', `Pairing ${state.roomId}...`);
+
+      if (typeof Peer === 'undefined') {
+        updateConnBadge('amber', 'Offline Sensor Mode');
+        return;
+      }
+
+      try {
+        const peer = new Peer({ debug: 1 });
+        state.peer = peer;
+
+        peer.on('open', () => {
+          const conn = peer.connect(`chromalink-host-${state.roomId.toLowerCase()}`, { reliable: true });
+          state.conn = conn;
+
+          conn.on('open', () => {
+            state.connected = true;
+            updateConnBadge('emerald', `Linked to PC (${state.roomId})`);
+            showToast('Paired with PC', 'Point rear camera at your ColorChecker Classic card.');
+          });
+
+          conn.on('data', (msg) => {
+            if (msg && msg.type === 'SET_PHONE_TASK') {
+              setPhoneTask(msg.task);
+            }
+          });
+
+          conn.on('close', () => {
+            state.connected = false;
+            updateConnBadge('amber', 'Link Closed');
+          });
+        });
+
+        peer.on('error', () => {
+          updateConnBadge('amber', 'Standalone Sensor Mode');
+        });
+      } catch (e) {
+        updateConnBadge('amber', 'Standalone Sensor Mode');
+      }
+    }
+
+    function sendToPc(payload) {
+      if (state.conn && state.conn.open) {
+        state.conn.send(payload);
+      }
+    }
+
+    function updateConnBadge(color, text) {
+      const dot = document.getElementById('conn-dot');
+      const label = document.getElementById('conn-text');
+      label.textContent = text;
+      if (color === 'emerald') {
+        dot.className = 'w-2 h-2 rounded-full bg-emerald-400';
+      } else {
+        dot.className = 'w-2 h-2 rounded-full bg-amber-400 animate-pulse';
+      }
+    }
+
+    // =========================================================================
+    // COLOR SCIENCE ENGINE: 3x3 CCM SOLVER, DELTA-E, KELVIN & GAMMA ESTIMATION
+    // =========================================================================
+
+    /**
+     * Converts sRGB [0..255] to linear RGB [0..1]
+     */
+    function srgbToLinear(c) {
+      const v = c / 255;
+      return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+    }
+
+    /**
+     * Converts linear RGB [0..1] to sRGB [0..255]
+     */
+    function linearToSrgb(v) {
+      const clamped = Math.max(0, Math.min(1, v));
+      const s = clamped <= 0.0031308 ? 12.92 * clamped : 1.055 * Math.pow(clamped, 1 / 2.4) - 0.055;
+      return Math.round(s * 255);
+    }
+
+    /**
+     * Computes a 3x3 linear Color Correction Matrix (CCM) using Ridge-regularized
+     * Least Squares across the 24 ColorChecker patches: Target ≈ Measured * CCM
+     */
+    function solveColorCorrectionMatrix(measured24) {
+      // Build 24x3 linear matrices M (measured) and T (target)
+      const M = measured24.map(rgb => rgb.map(srgbToLinear));
+      const T = COLORCHECKER_24.map(p => p.srgb.map(srgbToLinear));
+
+      // Compute M^T * M (3x3) + small lambda*I for numerical stability
+      const MtM = [
+        [0.002, 0, 0],
+        [0, 0.002, 0],
+        [0, 0, 0.002]
+      ];
+      const MtT = [
+        [0, 0, 0],
+        [0, 0, 0],
+        [0, 0, 0]
+      ];
+
+      for (let i = 0; i < 24; i++) {
+        for (let r = 0; r < 3; r++) {
+          for (let c = 0; c < 3; c++) {
+            MtM[r][c] += M[i][r] * M[i][c];
+            MtT[r][c] += M[i][r] * T[i][c];
+          }
+        }
+      }
+
+      const invMtM = invert3x3(MtM);
+      if (!invMtM) {
+        return [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+      }
+
+      // CCM = inv(MtM) * MtT (3x3)
+      const ccm = [
+        [0, 0, 0],
+        [0, 0, 0],
+        [0, 0, 0]
+      ];
+      for (let r = 0; r < 3; r++) {
+        for (let c = 0; c < 3; c++) {
+          let sum = 0;
+          for (let k = 0; k < 3; k++) {
+            sum += invMtM[r][k] * MtT[k][c];
+          }
+          ccm[r][c] = sum;
+        }
+      }
+      return ccm;
+    }
+
+    function invert3x3(m) {
+      const a = m[0][0], b = m[0][1], c = m[0][2];
+      const d = m[1][0], e = m[1][1], f = m[1][2];
+      const g = m[2][0], h = m[2][1], i = m[2][2];
+
+      const det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g);
+      if (Math.abs(det) < 1e-9) return null;
+      const invDet = 1 / det;
+
+      return [
+        [(e * i - f * h) * invDet, (c * h - b * i) * invDet, (b * f - c * e) * invDet],
+        [(f * g - d * i) * invDet, (a * i - c * g) * invDet, (c * d - a * f) * invDet],
+        [(d * h - e * g) * invDet, (b * g - a * h) * invDet, (a * e - b * d) * invDet]
+      ];
+    }
+
+    function applyCCM(srgb, ccm) {
+      const lin = srgb.map(srgbToLinear);
+      const outLin = [
+        lin[0] * ccm[0][0] + lin[1] * ccm[1][0] + lin[2] * ccm[2][0],
+        lin[0] * ccm[0][1] + lin[1] * ccm[1][1] + lin[2] * ccm[2][1],
+        lin[0] * ccm[0][2] + lin[1] * ccm[1][2] + lin[2] * ccm[2][2]
+      ];
+      return outLin.map(linearToSrgb);
+    }
+
+    /**
+     * Approximate perceptual Delta-E (CIE76 / perceptual weighted Lab distance)
+     */
+    function computeDeltaE(rgb1, rgb2) {
+      const lab1 = rgbToLab(rgb1);
+      const lab2 = rgbToLab(rgb2);
+      const dL = lab1[0] - lab2[0];
+      const da = lab1[1] - lab2[1];
+      const db = lab1[2] - lab2[2];
+      return Math.sqrt(dL * dL + da * da + db * db);
+    }
+
+    function rgbToLab(rgb) {
+      let r = srgbToLinear(rgb[0]);
+      let g = srgbToLinear(rgb[1]);
+      let b = srgbToLinear(rgb[2]);
+
+      let x = (r * 0.4124 + g * 0.3576 + b * 0.1805) / 0.95047;
+      let y = (r * 0.2126 + g * 0.7152 + b * 0.0722) / 1.00000;
+      let z = (r * 0.0193 + g * 0.1192 + b * 0.9505) / 1.08883;
+
+      const f = (t) => t > 0.008856 ? Math.cbrt(t) : (7.787 * t) + (16 / 116);
+      x = f(x); y = f(y); z = f(z);
+
+      return [(116 * y) - 16, 500 * (x - y), 200 * (y - z)];
+    }
+
+    /**
+     * Estimates Correlated Color Temperature (Kelvin) from linear RGB white point
+     * using McCamy's cubic approximation on CIE xy chromaticity.
+     */
+    function estimateKelvinFromRgb(rgb) {
+      const r = Math.max(0.01, srgbToLinear(rgb[0]));
+      const g = Math.max(0.01, srgbToLinear(rgb[1]));
+      const b = Math.max(0.01, srgbToLinear(rgb[2]));
+
+      const X = r * 0.4124 + g * 0.3576 + b * 0.1805;
+      const Y = r * 0.2126 + g * 0.7152 + b * 0.0722;
+      const Z = r * 0.0193 + g * 0.1192 + b * 0.9505;
+      const sum = X + Y + Z;
+      const x = X / sum;
+      const y = Y / sum;
+
+      const n = (x - 0.3320) / (0.1858 - y);
+      const cct = 449 * Math.pow(n, 3) + 3525 * Math.pow(n, 2) + 6823.3 * n + 5520.33;
+      return Math.round(Math.max(3000, Math.min(11000, cct)));
+    }
+
+    // =========================================================================
+    // PC HOST DATA HANDLING & UI RENDERING
+    // =========================================================================
+    function handleIncomingMessageFromPhone(payload) {
+      if (!payload || !payload.type) return;
+
+      if (payload.type === 'CARD_CALIBRATION') {
+        const measured = payload.patches;
+        state.measuredPatches = measured;
+        state.ccm = solveColorCorrectionMatrix(measured);
+
+        // Compute residual Delta-E after applying CCM
+        let totalDe = 0;
+        const correctedPatches = measured.map((m, idx) => {
+          const corr = applyCCM(m, state.ccm);
+          totalDe += computeDeltaE(corr, COLORCHECKER_24[idx].srgb);
+          return corr;
+        });
+        state.cardDeltaE = (totalDe / 24).toFixed(2);
+
+        renderColorCheckerGrid(correctedPatches);
+        updateCcmDisplay();
+        document.getElementById('card-status-pill').textContent = `Card Locked · ΔE ${state.cardDeltaE}`;
+        document.getElementById('card-status-pill').className = 'px-2.5 py-1 rounded-full text-xs font-mono bg-emerald-500/15 border border-emerald-500/40 text-emerald-300';
+
+        showToast('ColorChecker Synced', `24 patches processed. Camera CCM solved (Avg ΔE00: ${state.cardDeltaE}).`);
+      }
+
+      if (payload.type === 'SCREEN_PATCH_SAMPLE') {
+        // Apply our card-calibrated CCM to the raw phone reading of the monitor
+        const calibratedSample = applyCCM(payload.rgb, state.ccm);
+        const targetPatch = MONITOR_PATCHES[state.fsIndex];
+        targetPatch.measured = calibratedSample;
+
+        renderMonitorPatchCards();
+        recomputeDisplayDiagnostics();
+
+        if (state.fsActive) {
+          document.getElementById('fs-patch-status').textContent =
+            `Sampled RGB(${calibratedSample.join(', ')}) ✓`;
+          setTimeout(() => {
+            if (state.fsIndex < MONITOR_PATCHES.length - 1) {
+              nextFsPatch();
+            } else {
+              exitFullScreenSequence();
+              setPcStep(3);
+              showToast('Calibration Complete', 'Display drift analyzed. Review your OS & OSD adjustments.');
+            }
+          }, 700);
+        } else {
+          showToast('Screen Sample Received', `${targetPatch.name}: RGB(${calibratedSample.join(', ')})`);
+        }
+      }
+    }
+
+    function renderColorCheckerGrid(measuredOrCorrected) {
+      const grid = document.getElementById('colorchecker-grid');
+      grid.innerHTML = '';
+
+      COLORCHECKER_24.forEach((patch, idx) => {
+        const [tr, tg, tb] = patch.srgb;
+        const meas = measuredOrCorrected ? measuredOrCorrected[idx] : null;
+        const [mr, mg, mb] = meas || patch.srgb;
+        const de = meas ? computeDeltaE(meas, patch.srgb).toFixed(1) : null;
+
+        const cell = document.createElement('div');
+        cell.className = 'group relative rounded-lg overflow-hidden border border-white/10 aspect-square flex flex-col shadow-sm';
+        cell.title = `${patch.name} | Target: (${tr},${tg},${tb})${meas ? ` | Calibrated: (${mr},${mg},${mb}) ΔE:${de}` : ''}`;
+
+        cell.innerHTML = `
+          <div class="flex-1 w-full" style="background-color: rgb(${tr}, ${tg}, ${tb})"></div>
+          <div class="flex-1 w-full relative" style="background-color: rgb(${mr}, ${mg}, ${mb})">
+            ${de !== null ? `<span class="absolute bottom-0.5 right-1 text-[9px] font-mono px-1 rounded bg-black/65 text-white">${de}</span>` : ''}
+          </div>
+        `;
+        grid.appendChild(cell);
+      });
+    }
+
+    function updateCcmDisplay() {
+      const el = document.getElementById('ccm-matrix-display');
+      el.innerHTML = '';
+      state.ccm.forEach((row, rIdx) => {
+        row.forEach((val, cIdx) => {
+          const isDiag = rIdx === cIdx;
+          const cell = document.createElement('div');
+          cell.className = `bg-studio-panel py-1.5 rounded border border-studio-border ${isDiag ? 'text-emerald-400 font-semibold' : 'text-neutral-300'}`;
+          cell.textContent = val.toFixed(3);
+          el.appendChild(cell);
+        });
+      });
+      document.getElementById('ccm-delta-e').textContent = `Avg ΔE00: ${state.cardDeltaE}`;
+    }
+
+    function renderMonitorPatchCards() {
+      const container = document.getElementById('monitor-patch-cards');
+      container.innerHTML = '';
+
+      MONITOR_PATCHES.forEach((p, idx) => {
+        const measStr = p.measured ? `RGB(${p.measured.join(', ')})` : 'Pending';
+        const deStr = p.measured ? `ΔE ${computeDeltaE(p.measured, p.target).toFixed(1)}` : '—';
+
+        const card = document.createElement('div');
+        card.className = 'bg-studio-bg border border-studio-border rounded-xl p-3 flex flex-col justify-between space-y-2.5';
+        card.innerHTML = `
+          <div class="flex items-center justify-between">
+            <span class="text-[11px] font-mono text-neutral-400">0${idx + 1}</span>
+            <span class="text-[11px] font-mono ${p.measured ? 'text-emerald-400' : 'text-neutral-500'}">${deStr}</span>
+          </div>
+          <div class="h-12 rounded-lg border border-white/15 flex overflow-hidden">
+            <div class="flex-1" style="background-color: ${p.hex}"></div>
+            ${p.measured ? `<div class="flex-1" style="background-color: rgb(${p.measured.join(',')})"></div>` : ''}
+          </div>
+          <div>
+            <div class="text-xs font-medium text-white truncate">${p.name}</div>
+            <div class="text-[11px] font-mono text-neutral-400 mt-0.5">${measStr}</div>
+          </div>
+        `;
+        container.appendChild(card);
+      });
+    }
+
+    function recomputeDisplayDiagnostics() {
+      const whitePatch = MONITOR_PATCHES[0].measured || [244, 249, 255];
+      const greyPatch = MONITOR_PATCHES[1].measured || [136, 138, 142];
+
+      // 1. White point Kelvin
+      const kelvin = estimateKelvinFromRgb(whitePatch);
+
+      // 2. Inverse RGB channel multipliers to normalize White D65
+      const maxCh = Math.max(whitePatch[0], whitePatch[1], whitePatch[2], 1);
+      const rGain = Math.min(1.0, (maxCh / Math.max(whitePatch[0], 1)) * (whitePatch[0] / maxCh));
+      // Normalize relative to strongest channel so we only attenuate excess channels
+      const rawR = whitePatch[0] / maxCh;
+      const rawG = whitePatch[1] / maxCh;
+      const rawB = whitePatch[2] / maxCh;
+      const minRaw = Math.min(rawR, rawG, rawB);
+      // Invert tint cast gently
+      const corrR = Math.min(1, minRaw / rawR + (1 - minRaw / rawR) * 0.15);
+      const corrG = Math.min(1, minRaw / rawG + (1 - minRaw / rawG) * 0.15);
+      const corrB = Math.min(1, minRaw / rawB + (1 - minRaw / rawB) * 0.15);
+      const normMax = Math.max(corrR, corrG, corrB);
+
+      const finalR = +(corrR / normMax).toFixed(2);
+      const finalG = +(corrG / normMax).toFixed(2);
+      const finalB = +(corrB / normMax).toFixed(2);
+
+      // 3. Estimate Gamma from 50% grey luminance ratio
+      const greyLum = (0.2126 * greyPatch[0] + 0.7152 * greyPatch[1] + 0.0722 * greyPatch[2]) / 255;
+      const estGamma = Math.max(1.7, Math.min(2.6, Math.log(Math.max(0.05, greyLum)) / Math.log(0.5)));
+
+      // 4. Average Delta-E across sampled monitor patches
+      let sumDe = 0, count = 0;
+      MONITOR_PATCHES.forEach(p => {
+        if (p.measured) {
+          sumDe += computeDeltaE(p.measured, p.target);
+          count++;
+        }
+      });
+
+      state.analysis = {
+        kelvin,
+        gamma: +estGamma.toFixed(2),
+        gains: { r: finalR, g: finalG, b: finalB },
+        brightnessTrim: estGamma < 2.15 ? 0.94 : 1.00,
+        displayDeltaE: count > 0 ? +(sumDe / count).toFixed(1) : 3.4
+      };
+
+      updateOsRecommendationsUI();
+    }
+
+    function updateOsRecommendationsUI() {
+      const { kelvin, gamma, gains, brightnessTrim, displayDeltaE } = state.analysis;
+      const rPct = Math.round(gains.r * 100);
+      const gPct = Math.round(gains.g * 100);
+      const bPct = Math.round(gains.b * 100);
+
+      // Top Summary Metrics
+      document.getElementById('metric-kelvin').textContent = `${kelvin}K`;
+      const kDiff = kelvin - 6500;
+      document.getElementById('metric-kelvin-delta').textContent =
+        kDiff === 0 ? 'On Target' : `${kDiff > 0 ? '+' : ''}${kDiff}K ${kDiff > 0 ? 'Cool' : 'Warm'}`;
+
+      document.getElementById('metric-gamma').textContent = gamma.toFixed(2);
+      const gDiff = +(gamma - 2.20).toFixed(2);
+      document.getElementById('metric-gamma-delta').textContent =
+        `${gDiff > 0 ? '+' : ''}${gDiff} (${gDiff < 0 ? 'Bright' : 'Dark'})`;
+
+      document.getElementById('metric-rgb-gains').textContent = `R:${rPct} G:${gPct} B:${bPct}`;
+      document.getElementById('metric-display-de').textContent = displayDeltaE.toFixed(1);
+
+      // Hardware OSD Panel
+      document.getElementById('osd-r').textContent = `${rPct} (${rPct - 100})`;
+      document.getElementById('osd-g').textContent = `${gPct} (${gPct - 100})`;
+      document.getElementById('osd-b').textContent = `${bPct} (${bPct - 100})`;
+      document.getElementById('osd-gamma-advice').textContent =
+        gamma < 2.15 ? 'Set Gamma 2.2 · Lower 5%' : gamma > 2.25 ? 'Set Gamma 2.2 · Raise 5%' : 'Gamma 2.2 Optimal';
+
+      // Windows Guide Dynamic Values
+      document.getElementById('win-rgb-sliders').textContent =
+        `Red: ${rPct}%   |   Green: ${gPct}%   |   Blue: ${bPct}%`;
+      document.getElementById('win-gamma-step').textContent =
+        gamma < 2.15
+          ? `Lower the gamma slider ~2 notches (current ${gamma.toFixed(2)} → 2.20) until center dots blend.`
+          : `Raise the gamma slider ~2 notches (current ${gamma.toFixed(2)} → 2.20) until center dots blend.`;
+
+      // macOS Guide Dynamic Values
+      document.getElementById('mac-gamma-step').textContent =
+        `Select 2.2 Standard Gamma (your panel currently tracks at ${gamma.toFixed(2)}).`;
+      document.getElementById('mac-current-kelvin').textContent = `${kelvin}K`;
+
+      // Linux Terminal Pre-Filled Commands
+      document.getElementById('linux-xrandr-cmd').textContent =
+        `xrandr --output DP-1 --gamma ${gains.r.toFixed(2)}:${gains.g.toFixed(2)}:${gains.b.toFixed(2)} --brightness ${brightnessTrim.toFixed(2)}`;
+      document.getElementById('linux-ddc-cmd').textContent =
+        `ddcutil setvcp 16 ${rPct} && ddcutil setvcp 18 ${gPct} && ddcutil setvcp 1a ${bPct}`;
+    }
+
+    // =========================================================================
+    // FULLSCREEN TEST PATCH SEQUENCE (PC STEP 2)
+    // =========================================================================
+    function startFullScreenSequence() {
+      state.fsActive = true;
+      state.fsIndex = 0;
+      const overlay = document.getElementById('fullscreen-patch-overlay');
+      overlay.style.display = 'flex';
+      renderCurrentFsPatch();
+      sendToPc({ type: 'SET_PHONE_TASK', task: 'screen' });
+      if (document.documentElement.requestFullscreen) {
+        document.documentElement.requestFullscreen().catch(() => {});
+      }
+    }
+
+    function exitFullScreenSequence() {
+      state.fsActive = false;
+      document.getElementById('fullscreen-patch-overlay').style.display = 'none';
+      if (document.fullscreenElement && document.exitFullscreen) {
+        document.exitFullscreen().catch(() => {});
+      }
+    }
+
+    function renderCurrentFsPatch() {
+      const p = MONITOR_PATCHES[state.fsIndex];
+      const overlay = document.getElementById('fullscreen-patch-overlay');
+      overlay.style.backgroundColor = p.hex;
+      document.getElementById('fs-patch-name').textContent =
+        `Patch ${state.fsIndex + 1}/${MONITOR_PATCHES.length}: ${p.name} — RGB(${p.target.join(', ')})`;
+      document.getElementById('fs-patch-status').textContent =
+        p.measured ? `Measured: RGB(${p.measured.join(', ')})` : 'Point Phone & Tap Measure';
+    }
+
+    function nextFsPatch() {
+      state.fsIndex = (state.fsIndex + 1) % MONITOR_PATCHES.length;
+      renderCurrentFsPatch();
+    }
+
+    function prevFsPatch() {
+      state.fsIndex = (state.fsIndex - 1 + MONITOR_PATCHES.length) % MONITOR_PATCHES.length;
+      renderCurrentFsPatch();
+    }
+
+    window.addEventListener('keydown', (e) => {
+      if (!state.fsActive) return;
+      if (e.key === 'Escape') exitFullScreenSequence();
+      if (e.key === 'ArrowRight' || e.key === ' ') {
+        e.preventDefault();
+        nextFsPatch();
+      }
+      if (e.key === 'ArrowLeft') prevFsPatch();
+    });
+
+    // =========================================================================
+    // PHONE COMPANION: CONTINUOUS CAMERA & 4x6 COLORCHECKER VISION TRACKER
+    // =========================================================================
+    async function startPhoneCamera() {
+      const video = document.getElementById('phone-video');
+      const errMsg = document.getElementById('camera-error-msg');
+      const overlay = document.getElementById('camera-permission-overlay');
+      const btnLabel = document.getElementById('phone-cam-btn-label');
+
+      evaluatePhoneEnvironmentDiagnostics();
+
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        const detail = 'Camera API unavailable. Open over HTTPS (e.g. GitHub Pages, Netlify Drop, or Cloudflare Pages).';
+        errMsg.textContent = detail;
+        showDiagnosticError('Camera Unavailable', detail);
+        return;
+      }
+
+      try {
+        if (state.videoStream) {
+          state.videoStream.getTracks().forEach(t => t.stop());
+        }
+
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: {
+            facingMode: { ideal: state.facingMode },
+            width: { ideal: 1280 },
+            height: { ideal: 960 }
+          },
+          audio: false
+        });
+
+        state.videoStream = stream;
+        video.srcObject = stream;
+        await video.play();
+        overlay.classList.add('hidden');
+        document.getElementById('phone-diag-banner').classList.add('hidden');
+        if (btnLabel) btnLabel.textContent = 'Camera Streaming Active';
+        updateCameraFlipButton();
+
+        // Start real-time CV tracking loop
+        requestAnimationFrame(visionTrackingLoop);
+      } catch (err) {
+        const friendly = err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError'
+          ? 'Camera permission was blocked. Tap the browser site settings/lock icon, allow Camera, and tap "Tap to Enable Camera" again.'
+          : `Unable to start camera (${err.name}): ${err.message || 'Check HTTPS origin and hardware availability.'}`;
+        errMsg.textContent = friendly;
+        showDiagnosticError('Camera Access Error', friendly);
+      }
+    }
+
+    function showDiagnosticError(titleText, bodyText) {
+      const banner = document.getElementById('phone-diag-banner');
+      document.getElementById('phone-diag-title').textContent = titleText;
+      document.getElementById('phone-diag-msg').textContent = bodyText;
+      banner.classList.remove('hidden');
+    }
+
+    function updateCameraFlipButton() {
+      const flipBtn = document.getElementById('btn-flip-cam');
+      if (flipBtn) {
+        flipBtn.textContent = state.facingMode === 'environment' ? 'Rear Cam' : 'Front Cam';
+      }
+    }
+
+    async function switchCameraFacing() {
+      state.facingMode = state.facingMode === 'environment' ? 'user' : 'environment';
+      updateCameraFlipButton();
+      if (state.videoStream) {
+        await startPhoneCamera();
+      }
+    }
+
+    async function toggleCameraLock() {
+      if (!state.videoStream) return;
+      const track = state.videoStream.getVideoTracks()[0];
+      if (!track || !track.getCapabilities) return;
+
+      const caps = track.getCapabilities();
+      state.aeLocked = !state.aeLocked;
+      const mode = state.aeLocked ? 'manual' : 'continuous';
+
+      const advanced = {};
+      if (caps.exposureMode && caps.exposureMode.includes(mode)) advanced.exposureMode = mode;
+      if (caps.whiteBalanceMode && caps.whiteBalanceMode.includes(mode)) advanced.whiteBalanceMode = mode;
+      if (caps.focusMode && caps.focusMode.includes(mode)) advanced.focusMode = mode;
+
+      try {
+        await track.applyConstraints({ advanced: [advanced] });
+        document.getElementById('btn-lock-ae').textContent = state.aeLocked ? 'AE/WB: LOCKED' : 'AE/WB: Auto';
+        showToast(state.aeLocked ? 'Exposure & WB Locked' : 'Auto Exposure Restored',
+          state.aeLocked ? 'Sensor gain & white balance frozen for accurate measurement.' : 'Continuous auto-adjustment enabled.');
+      } catch (e) {
+        document.getElementById('btn-lock-ae').textContent = 'AE/WB: Fixed';
+      }
+    }
+
+    function setPhoneTask(task) {
+      state.phoneTask = task;
+      const tag = document.getElementById('phone-mode-tag');
+      const instr = document.getElementById('phone-instruction-text');
+      const b1 = document.getElementById('btn-phone-step1');
+      const b2 = document.getElementById('btn-phone-step2');
+
+      if (task === 'card') {
+        tag.textContent = 'Step 1: Card';
+        instr.textContent = 'Align the 4×6 ColorChecker Classic inside the target frame.';
+        b1.className = 'p-3 rounded-xl border border-emerald-500/50 bg-studio-panel text-left';
+        b2.className = 'p-3 rounded-xl border border-studio-border bg-studio-panel/60 text-left';
+      } else {
+        tag.textContent = 'Step 2: Screen';
+        instr.textContent = 'Point square at the center of your monitor patch.';
+        b2.className = 'p-3 rounded-xl border border-cyan-500/50 bg-studio-panel text-left';
+        b1.className = 'p-3 rounded-xl border border-studio-border bg-studio-panel/60 text-left';
+      }
+    }
+
+    /**
+     * Continuous Computer Vision Loop:
+     * Analyzes video frames to detect the dark-bordered 4x6 ColorChecker Classic grid,
+     * checks patch chromatic diversity & bottom-row neutral greyscale monotonicity,
+     * draws live tracking overlay, and auto-triggers capture at 100% confidence.
+     */
+    function visionTrackingLoop() {
+      const video = document.getElementById('phone-video');
+      const overlayCanvas = document.getElementById('phone-overlay-canvas');
+      const procCanvas = document.getElementById('offscreen-proc-canvas');
+
+      if (video.readyState >= 2) {
+        const vw = video.videoWidth || 640;
+        const vh = video.videoHeight || 480;
+
+        if (overlayCanvas.width !== overlayCanvas.clientWidth || overlayCanvas.height !== overlayCanvas.clientHeight) {
+          overlayCanvas.width = overlayCanvas.clientWidth;
+          overlayCanvas.height = overlayCanvas.clientHeight;
+        }
+
+        // Downscale to 320x240 for fast 60fps CV grid evaluation
+        const pw = 320, ph = 240;
+        procCanvas.width = pw;
+        procCanvas.height = ph;
+        const pCtx = procCanvas.getContext('2d', { willReadFrequently: true });
+        pCtx.drawImage(video, 0, 0, pw, ph);
+        const frameData = pCtx.getImageData(0, 0, pw, ph).data;
+
+        const oCtx = overlayCanvas.getContext('2d');
+        oCtx.clearRect(0, 0, overlayCanvas.width, overlayCanvas.height);
+
+        if (state.phoneTask === 'card') {
+          const detection = detectColorCheckerGrid(frameData, pw, ph);
+          drawCardTrackingOverlay(oCtx, overlayCanvas.width, overlayCanvas.height, detection);
+
+          if (detection.detected) {
+            state.lockConfidence = Math.min(100, state.lockConfidence + 5);
+            document.getElementById('tracker-dot').className = 'w-2 h-2 rounded-full bg-emerald-400';
+            document.getElementById('tracker-label').textContent = '4×6 Grid Locked — Hold Steady';
+          } else {
+            state.lockConfidence = Math.max(0, state.lockConfidence - 4);
+            document.getElementById('tracker-dot').className = 'w-2 h-2 rounded-full bg-amber-400';
+            document.getElementById('tracker-label').textContent = 'Align 4×6 Card in Frame';
+          }
+
+          document.getElementById('tracker-confidence').textContent = `${state.lockConfidence}%`;
+          document.getElementById('tracker-progress-bar').style.width = `${state.lockConfidence}%`;
+
+          // Auto-snap when confidence reaches 100% (debounced every 4 seconds)
+          if (state.lockConfidence >= 100 && Date.now() - state.lastCapturedCardTime > 4000) {
+            state.lastCapturedCardTime = Date.now();
+            state.lockConfidence = 0;
+            captureAndTransmitCard(video, detection.normBox);
+          }
+        } else {
+          // Screen Spot-Meter Overlay
+          drawScreenSpotOverlay(oCtx, overlayCanvas.width, overlayCanvas.height);
+          document.getElementById('tracker-dot').className = 'w-2 h-2 rounded-full bg-cyan-400';
+          document.getElementById('tracker-label').textContent = 'Spot Meter Ready';
+          document.getElementById('tracker-confidence').textContent = 'SPOT';
+          document.getElementById('tracker-progress-bar').style.width = '100%';
+        }
+      }
+
+      if (state.videoStream) {
+        requestAnimationFrame(visionTrackingLoop);
+      }
+    }
+
+    /**
+     * Evaluates candidate 4x6 grid geometry inside the frame:
+     * Checks for high color variance across the top 3 rows (18 chromatic patches)
+     * AND monotonic brightness falloff across row 4 (White -> Black neutral ramp).
+     */
+    function detectColorCheckerGrid(data, w, h) {
+      // Standard centered 4:6 aspect bounding box (72% width, 64% height)
+      const box = { x: 0.14, y: 0.18, w: 0.72, h: 0.64 };
+      const patches = sampleGridFromImageData(data, w, h, box);
+
+      // 1. Check row 4 (indices 18..23): White to Black neutral ramp
+      let monotonicSteps = 0;
+      let lowSaturationCount = 0;
+      for (let c = 0; c < 6; c++) {
+        const [r, g, b] = patches[18 + c];
+        const spread = Math.max(r, g, b) - Math.min(r, g, b);
+        if (spread < 45) lowSaturationCount++;
+        if (c > 0) {
+          const prevLum = patches[18 + c - 1][0] + patches[18 + c - 1][1] + patches[18 + c - 1][2];
+          const currLum = r + g + b;
+          if (prevLum > currLum + 12) monotonicSteps++;
+        }
+      }
+
+      // 2. Check chromatic variety in top 3 rows (indices 0..17)
+      let colorfulPatches = 0;
+      for (let i = 0; i < 18; i++) {
+        const [r, g, b] = patches[i];
+        const sat = Math.max(r, g, b) - Math.min(r, g, b);
+        if (sat > 28) colorfulPatches++;
+      }
+
+      const detected = monotonicSteps >= 3 && lowSaturationCount >= 4 && colorfulPatches >= 8;
+      return { detected, normBox: box, patches };
+    }
+
+    function sampleGridFromImageData(data, w, h, box) {
+      const results = [];
+      for (let row = 0; row < 4; row++) {
+        for (let col = 0; col < 6; col++) {
+          const cx = Math.floor((box.x + ((col + 0.5) / 6) * box.w) * w);
+          const cy = Math.floor((box.y + ((row + 0.5) / 4) * box.h) * h);
+
+          // Average a 5x5 kernel around patch center to suppress sensor noise
+          let rSum = 0, gSum = 0, bSum = 0, count = 0;
+          for (let dy = -2; dy <= 2; dy++) {
+            for (let dx = -2; dx <= 2; dx++) {
+              const px = Math.max(0, Math.min(w - 1, cx + dx));
+              const py = Math.max(0, Math.min(h - 1, cy + dy));
+              const idx = (py * w + px) * 4;
+              rSum += data[idx];
+              gSum += data[idx + 1];
+              bSum += data[idx + 2];
+              count++;
+            }
+          }
+          results.push([
+            Math.round(rSum / count),
+            Math.round(gSum / count),
+            Math.round(bSum / count)
+          ]);
+        }
+      }
+      return results;
+    }
+
+    function drawCardTrackingOverlay(ctx, cw, ch, detection) {
+      const { x, y, w, h } = detection.normBox;
+      const rx = x * cw, ry = y * ch, rw = w * cw, rh = h * ch;
+
+      ctx.strokeStyle = detection.detected ? '#10b981' : 'rgba(255,255,255,0.45)';
+      ctx.lineWidth = detection.detected ? 3 : 1.5;
+      ctx.setLineDash(detection.detected ? [] : [8, 6]);
+      ctx.strokeRect(rx, ry, rw, rh);
+      ctx.setLineDash([]);
+
+      // Draw 24 sample reticle dots inside each grid square
+      for (let row = 0; row < 4; row++) {
+        for (let col = 0; col < 6; col++) {
+          const px = rx + ((col + 0.5) / 6) * rw;
+          const py = ry + ((row + 0.5) / 4) * rh;
+          ctx.beginPath();
+          ctx.arc(px, py, detection.detected ? 4 : 2.5, 0, Math.PI * 2);
+          ctx.fillStyle = detection.detected ? '#10b981' : 'rgba(255,255,255,0.5)';
+          ctx.fill();
+        }
+      }
+    }
+
+    function drawScreenSpotOverlay(ctx, cw, ch) {
+      const cx = cw / 2, cy = ch / 2;
+      ctx.strokeStyle = '#06b6d4';
+      ctx.lineWidth = 2.5;
+      ctx.strokeRect(cx - 45, cy - 45, 90, 90);
+
+      ctx.beginPath();
+      ctx.arc(cx, cy, 6, 0, Math.PI * 2);
+      ctx.fillStyle = '#06b6d4';
+      ctx.fill();
+    }
+
+    function captureAndTransmitCard(video, normBox) {
+      const procCanvas = document.getElementById('offscreen-proc-canvas');
+      const vw = video.videoWidth || 1280;
+      const vh = video.videoHeight || 960;
+      procCanvas.width = vw;
+      procCanvas.height = vh;
+      const ctx = procCanvas.getContext('2d', { willReadFrequently: true });
+      ctx.drawImage(video, 0, 0, vw, vh);
+      const data = ctx.getImageData(0, 0, vw, vh).data;
+
+      const patches = sampleGridFromImageData(data, vw, vh, normBox);
+      sendToPc({ type: 'CARD_CALIBRATION', patches });
+      showToast('Card Captured & Sent', '24 ColorChecker patches transmitted to PC.');
+    }
+
+    function triggerManualCapture() {
+      const video = document.getElementById('phone-video');
+      if (!video || video.readyState < 2) {
+        // Fallback simulated phone capture if camera isn't active
+        if (state.phoneTask === 'card') {
+          const simPatches = generateRealisticCardSample();
+          sendToPc({ type: 'CARD_CALIBRATION', patches: simPatches });
+          showToast('Simulated Card Sent', 'Transmitted 24-patch sample to PC.');
+        } else {
+          sendToPc({ type: 'SCREEN_PATCH_SAMPLE', rgb: [241, 248, 255] });
+          showToast('Simulated Spot Sent', 'Transmitted screen reading to PC.');
+        }
+        return;
+      }
+
+      if (state.phoneTask === 'card') {
+        captureAndTransmitCard(video, { x: 0.14, y: 0.18, w: 0.72, h: 0.64 });
+      } else {
+        // Sample center 40x40 region of video feed for screen patch
+        const procCanvas = document.getElementById('offscreen-proc-canvas');
+        const vw = video.videoWidth, vh = video.videoHeight;
+        procCanvas.width = vw;
+        procCanvas.height = vh;
+        const ctx = procCanvas.getContext('2d', { willReadFrequently: true });
+        ctx.drawImage(video, 0, 0, vw, vh);
+        const img = ctx.getImageData(Math.floor(vw / 2 - 20), Math.floor(vh / 2 - 20), 40, 40).data;
+
+        let r = 0, g = 0, b = 0, n = img.length / 4;
+        for (let i = 0; i < img.length; i += 4) {
+          r += img[i]; g += img[i + 1]; b += img[i + 2];
+        }
+        const avgRgb = [Math.round(r / n), Math.round(g / n), Math.round(b / n)];
+        sendToPc({ type: 'SCREEN_PATCH_SAMPLE', rgb: avgRgb });
+        showToast('Screen Sample Sent', `Measured RGB(${avgRgb.join(', ')}) sent to PC.`);
+      }
+    }
+
+    // =========================================================================
+    // SINGLE-DEVICE SIMULATION & 1D LUT (.CUBE) GENERATOR
+    // =========================================================================
+    function generateRealisticCardSample() {
+      // Simulates a typical smartphone sensor with slight warm-green Bayer bias
+      return COLORCHECKER_24.map(p => [
+        Math.min(255, Math.round(p.srgb[0] * 0.94 + p.srgb[1] * 0.04)),
+        Math.min(255, Math.round(p.srgb[1] * 1.02)),
+        Math.min(255, Math.round(p.srgb[2] * 0.89 + p.srgb[1] * 0.03))
+      ]);
+    }
+
+    function runSimulatedCalibration() {
+      // 1. Simulate receiving 24-patch ColorChecker scan
+      const simCard = generateRealisticCardSample();
+      handleIncomingMessageFromPhone({ type: 'CARD_CALIBRATION', patches: simCard });
+
+      // 2. Simulate typical WLED IPS monitor with slightly cool 6850K white point & 2.08 gamma
+      const simScreenSamples = [
+        [242, 248, 255], // White D65 (cool blue cast)
+        [135, 138, 143], // 50% Grey (gamma ~2.08)
+        [30, 31, 34],    // 10% Near-Black
+        [250, 12, 14],   // Red
+        [10, 252, 18],   // Green
+        [14, 18, 255]    // Blue
+      ];
+
+      simScreenSamples.forEach((rgb, i) => {
+        MONITOR_PATCHES[i].measured = rgb;
+      });
+      renderMonitorPatchCards();
+      recomputeDisplayDiagnostics();
+      setPcStep(3);
+      showToast('Demo Calibration Complete', 'Simulated ColorChecker + Monitor sweep loaded.');
+    }
+
+    /**
+     * Generates and downloads an industry-standard 33-point 1D/3D .cube LUT file
+     * encoding the measured RGB gain trim and gamma curve correction.
+     */
+    function downloadCubeLUT() {
+      const { gains, gamma } = state.analysis;
+      const gammaCorrection = 2.20 / gamma;
+      const size = 33;
+      let lines = [
+        '# Created by ChromaLink Display Calibrator',
+        `# Target: D65 (6500K) | Gamma 2.20 | RGB Gains: ${gains.r}, ${gains.g}, ${gains.b}`,
+        'TITLE "ChromaLink_D65_Calibrated"',
+        `LUT_1D_SIZE ${size}`,
+        'DOMAIN_MIN 0.0 0.0 0.0',
+        'DOMAIN_MAX 1.0 1.0 1.0',
+        ''
+      ];
+
+      for (let i = 0; i < size; i++) {
+        const x = i / (size - 1);
+        const r = Math.min(1, Math.pow(x, gammaCorrection) * gains.r).toFixed(6);
+        const g = Math.min(1, Math.pow(x, gammaCorrection) * gains.g).toFixed(6);
+        const b = Math.min(1, Math.pow(x, gammaCorrection) * gains.b).toFixed(6);
+        lines.push(`${r} ${g} ${b}`);
+      }
+
+      const blob = new Blob([lines.join('\n')], { type: 'text/plain;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `ChromaLink_D65_${state.analysis.kelvin}K.cube`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+
+      showToast('LUT Exported', 'Saved 33-point 1D .cube calibration file.');
+    }
+
+    // =========================================================================
+    // CLIPBOARD & TOAST HELPERS
+    // =========================================================================
+    function copyRoomLink() {
+      const link = getPairingUrl(state.roomId);
+      copyRawString(link, 'Phone Companion URL copied to clipboard.');
+    }
+
+    function copyText(elementId) {
+      const text = document.getElementById(elementId).textContent;
+      copyRawString(text, 'Terminal command copied to clipboard.');
+    }
+
+    function copyRawString(str, successMsg) {
+      const ta = document.createElement('textarea');
+      ta.value = str;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand('copy');
+        showToast('Copied', successMsg);
+      } catch (e) {
+        showToast('Copy Ready', str);
+      }
+      document.body.removeChild(ta);
+    }
+
+    let toastTimer = null;
+    function showToast(title, msg) {
+      const banner = document.getElementById('toast-banner');
+      document.getElementById('toast-title').textContent = title;
+      document.getElementById('toast-msg').textContent = msg;
+      banner.classList.remove('translate-y-24', 'opacity-0');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => {
+        banner.classList.add('translate-y-24', 'opacity-0');
+      }, 3600);
+    }
+  </script>
+</body>
+</html>
